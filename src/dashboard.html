@@ -1201,15 +1201,16 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
         ct.textContent = f === 0 ? "0" : fmt(codexTop * f);
         svg.appendChild(ct);
       });
-      var cpath = "", cprev = false;
+      // 쓰지 않은 날은 0 으로 이어서, 첫 사용일부터 마지막 사용일까지 한 줄로 그린다.
+      var cpath = "", cfirst = -1, clast = -1;
       rows.forEach(function (r, i) {
-        var v = codexBy[r.day];
-        if (!v) { cprev = false; return; }
-        var cx2 = padL + bw * i + bw / 2;
-        var cy2 = padT + ih - (v / codexTop) * ih;
-        cpath += (cprev ? "L" : "M") + cx2.toFixed(2) + " " + cy2.toFixed(2) + " ";
-        cprev = true;
+        if (codexBy[r.day]) { if (cfirst < 0) cfirst = i; clast = i; }
       });
+      for (var ci = cfirst; cfirst >= 0 && ci <= clast; ci++) {
+        var cx2 = padL + bw * ci + bw / 2;
+        var cy2 = padT + ih - ((codexBy[rows[ci].day] || 0) / codexTop) * ih;
+        cpath += (ci === cfirst ? "M" : "L") + cx2.toFixed(2) + " " + cy2.toFixed(2) + " ";
+      }
       if (cpath) {
         svg.appendChild(svgEl("path", {
           d: cpath.trim(), fill: "none", stroke: codexColor, "stroke-width": 2,
