@@ -102,7 +102,7 @@ def statusline_check():
     assert got["five_hour"] == {"used_percentage": 24, "resets_at": 1790572200}, got
     assert got["seven_day"] == {"used_percentage": 4, "resets_at": 1790920800}, got
     # 서버는 같은 리셋 시각에 매번 다른 마이크로초를 붙인다 ― 이력 중복 판정이 흔들리면 안 된다
-    again = server.usage_to_limits({"five_hour": {"utilization": 24, "resets_at": "2026-09-28T05:09:59.912345+00:00"}})
+    again = server.usage_to_limits({"five_hour": {"utilization": 24, "resets_at": "2026-09-28T05:09:59.312345+00:00"}})
     assert again["five_hour"] == got["five_hour"], again
     assert server.usage_to_limits(None) is None and server.usage_to_limits({"five_hour": None}) is None
     _probe_cases(server, path)
