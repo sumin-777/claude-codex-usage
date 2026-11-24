@@ -667,7 +667,9 @@ def usage_to_limits(rate_limits):
         w = rate_limits.get(name) if isinstance(rate_limits, dict) else None
         reset = parse_ts(w.get("resets_at")) if isinstance(w, dict) else None
         if reset is not None:
-            value[name] = {"used_percentage": w.get("utilization"), "resets_at": reset.timestamp()}
+            # 서버가 resets_at 에 매번 다른 마이크로초를 붙여 보낸다. 초 단위로 자르지 않으면
+            # 값이 안 바뀌어도 이력이 조회마다(5분) 한 줄씩 쌓인다(2026-11-24 실측 13,000줄).
+            value[name] = {"used_percentage": w.get("utilization"), "resets_at": int(round(reset.timestamp()))}
     return normalize_claude_limits(value)
 
 
