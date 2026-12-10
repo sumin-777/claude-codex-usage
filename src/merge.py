@@ -63,7 +63,27 @@ def normalize_claude_limits(value):
                 not math.isfinite(reset) or reset <= 0):
             continue
         clean[name] = {"used_percentage": used, "resets_at": reset}
-    return clean if len(clean) > 1 else None
+    if len(clean) == 1:
+        return None
+    # collect.py 의 normalize_claude_limits 와 같은 규칙: 모델별 주간 한도, 주간 한도의 사용처별 몫
+    for key, need_reset in (("scoped", True), ("weekly_breakdown", False)):
+        rows = []
+        for row in value.get(key) if isinstance(value.get(key), list) else []:
+            if not isinstance(row, dict) or not isinstance(row.get("label"), str) or not row["label"].strip():
+                continue
+            used, reset = row.get("used_percentage"), row.get("resets_at")
+            if not isinstance(used, (int, float)) or isinstance(used, bool) or not math.isfinite(used) or used < 0:
+                continue
+            item = {"label": row["label"].strip()[:40], "used_percentage": used}
+            if need_reset:
+                if not isinstance(reset, (int, float)) or isinstance(reset, bool) or \
+                        not math.isfinite(reset) or reset <= 0:
+                    continue
+                item["resets_at"] = reset
+            rows.append(item)
+        if rows:
+            clean[key] = rows
+    return clean
 
 
 def normalize_machine(d):

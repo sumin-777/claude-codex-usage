@@ -326,6 +326,10 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
       <div id="claudeWeeklyText"></div>
       <div class="mini"><i id="claudeWeeklyFill"></i></div>
     </div>
+    <details class="fold cl" id="claudeDetail" hidden>
+      <summary id="claudeDetailSum">Claude 세부 한도</summary>
+      <div id="claudeDetailBody"></div>
+    </details>
     <div id="codexLimits"></div>
     <details class="fold">
       <summary>토큰 표</summary>
@@ -980,7 +984,8 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
         best[pair[1]] = {
           at: at, recorded_at: limits.recorded_at, pct: Number(w.used_percentage), resets_at: w.resets_at,
           stale: Number(w.resets_at) * 1000 <= now.getTime(),
-          machine: (payload.machine && payload.machine.label) || id
+          machine: (payload.machine && payload.machine.label) || id,
+          scoped: limits.scoped || [], breakdown: limits.weekly_breakdown || []
         };
       });
     });
@@ -1004,6 +1009,30 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
     };
     meter("Five", "5시간", l5);
     meter("Weekly", "주간", lw);
+
+    // 세부 한도: 주간 값과 같은 기록에서 온 모델별 한도·사용처별 몫. 기본 접힘.
+    var fold = document.getElementById("claudeDetail"), body = document.getElementById("claudeDetailBody");
+    var scoped = lw ? lw.scoped : [], parts = lw ? lw.breakdown.filter(function (r) { return r.used_percentage > 0; }) : [];
+    fold.hidden = !scoped.length && !parts.length;
+    body.textContent = "";
+    if (fold.hidden) return;
+    scoped.forEach(function (r) {
+      var stale = Number(r.resets_at) * 1000 <= now.getTime();
+      var row = el("div", "limit-meter " + (stale ? "stale" : limitLevel(r.used_percentage)));
+      row.appendChild(el("div", null, "Claude " + r.label + " 주간 " + Math.round(r.used_percentage) + "% · 리셋 " +
+        localTime(r.resets_at) + (stale ? " · 만료됨" : "")));
+      var bar = el("div", "mini"), fill = el("i");
+      fill.style.width = Math.max(0, Math.min(100, r.used_percentage)) + "%";
+      bar.appendChild(fill);
+      row.appendChild(bar);
+      body.appendChild(row);
+    });
+    if (parts.length) body.appendChild(el("div", "note", "주간 한도 중 " + parts.map(function (r) {
+      return r.label + " " + Math.round(r.used_percentage) + "%";
+    }).join(" · ")));
+    document.getElementById("claudeDetailSum").textContent = "Claude 세부 한도 · " +
+      scoped.map(function (r) { return r.label + " " + Math.round(r.used_percentage) + "%"; })
+        .concat(parts.length ? [parts.length + "개 사용처"] : []).join(" · ");
   }
 
   function renderCodex(D) {
@@ -1763,7 +1792,21 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
           typeof reset !== "number" || !isFinite(reset) || reset <= 0) return;
       clean[name] = {used_percentage:used, resets_at:reset};
     });
-    return clean.five_hour || clean.seven_day ? clean : null;
+    if (!clean.five_hour && !clean.seven_day) return null;
+    // 선택 필드: 모델별 주간 한도(scoped), 주간 한도의 사용처별 몫(weekly_breakdown)
+    [["scoped", true], ["weekly_breakdown", false]].forEach(function (pair) {
+      var rows = (Array.isArray(value[pair[0]]) ? value[pair[0]] : []).filter(function (r) {
+        return r && typeof r.label === "string" && r.label.trim() &&
+          typeof r.used_percentage === "number" && isFinite(r.used_percentage) && r.used_percentage >= 0 &&
+          (!pair[1] || (typeof r.resets_at === "number" && isFinite(r.resets_at) && r.resets_at > 0));
+      }).map(function (r) {
+        var o = {label:r.label.trim().slice(0, 40), used_percentage:r.used_percentage};
+        if (pair[1]) o.resets_at = r.resets_at;
+        return o;
+      });
+      if (rows.length) clean[pair[0]] = rows;
+    });
+    return clean;
   }
 
   function normalizePayload(payload) {

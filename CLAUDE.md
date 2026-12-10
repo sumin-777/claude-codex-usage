@@ -142,6 +142,8 @@ schema 2의 선택 필드 `hourly`, `recent_sessions`, `codex`, `plan`, `limit_h
 `limit_hits`는 거절 시각·상태와 세션·프로젝트만 담는다. 프롬프트, 코드, 파일 경로,
 이메일, 이름, 계정·조직 ID는 절대 담지 않는다. 선택 필드는 데이터가 없으면 생략한다.
 `claude_limits`는 상태줄이 받은 5시간·주간 퍼센트·리셋 시각과 기록 시각만 담는다.
+`get_usage` 로 받았으면 선택 필드 `scoped`(모델별 주간 한도: 라벨·%·리셋)와 `weekly_breakdown`(주간 한도 중 사용처별 몫: 라벨·%)이 붙는다.
+라벨은 서버가 준 공개 이름(Fable, Claude Code, Cowork …)이다. 화면은 이 둘을 기본 접힌 "Claude 세부 한도"에 보여준다.
 `claude_limits_history.jsonl`(같은 폴더)은 `_write_claude_limits` 가 값이 바뀔 때만 덧붙이는 로컬 이력이며
 payload 에는 싣지 않는다. 중복은 파일 마지막 줄과 비교해 거른다(상태줄과 조회 스레드가 따로 쓰므로 메모리에 기대지 않는다).
 

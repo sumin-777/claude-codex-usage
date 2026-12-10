@@ -132,7 +132,7 @@ def decode_project(dirname):
 
 
 # 수집 JSON 에 필드를 더하거나 수집 규칙을 바꾸면 올린다. 대시보드가 옛 수집기를 쓰는 머신을 짚는 데 쓴다.
-COLLECTOR_VERSION = "2026-09-22"
+COLLECTOR_VERSION = "2026-12-10"
 
 _CWD_RE = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _FIRST_CWD = {}
@@ -267,7 +267,32 @@ def normalize_claude_limits(value):
                 not math.isfinite(reset) or reset <= 0):
             continue
         clean[name] = {"used_percentage": used, "resets_at": reset}
-    return clean if len(clean) > 1 else None
+    if len(clean) == 1:
+        return None
+    # get_usage 만 주는 선택 필드: 모델별 주간 한도(Fable 등)와 주간 한도의 사용처별 몫. 라벨은 서버가 준 공개 이름이다.
+    for key, need_reset in (("scoped", True), ("weekly_breakdown", False)):
+        rows = _clean_limit_rows(value.get(key), need_reset)
+        if rows:
+            clean[key] = rows
+    return clean
+
+
+def _num_ok(v, positive=False):
+    return (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and
+            (v > 0 if positive else v >= 0))
+
+
+def _clean_limit_rows(rows, need_reset):
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("label"), str) or not row["label"].strip() or \
+                not _num_ok(row.get("used_percentage")) or (need_reset and not _num_ok(row.get("resets_at"), True)):
+            continue
+        item = {"label": row["label"].strip()[:40], "used_percentage": row["used_percentage"]}
+        if need_reset:
+            item["resets_at"] = row["resets_at"]
+        out.append(item)
+    return out
 
 
 # 상태줄(--statusline)이 쓰고 payload 가 읽는 파일. 쓰는 쪽과 읽는 쪽이 이 하나만 본다.
@@ -1300,6 +1325,10 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
       <div id="claudeWeeklyText"></div>
       <div class="mini"><i id="claudeWeeklyFill"></i></div>
     </div>
+    <details class="fold cl" id="claudeDetail" hidden>
+      <summary id="claudeDetailSum">Claude 세부 한도</summary>
+      <div id="claudeDetailBody"></div>
+    </details>
     <div id="codexLimits"></div>
     <details class="fold">
       <summary>토큰 표</summary>
@@ -1954,7 +1983,8 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
         best[pair[1]] = {
           at: at, recorded_at: limits.recorded_at, pct: Number(w.used_percentage), resets_at: w.resets_at,
           stale: Number(w.resets_at) * 1000 <= now.getTime(),
-          machine: (payload.machine && payload.machine.label) || id
+          machine: (payload.machine && payload.machine.label) || id,
+          scoped: limits.scoped || [], breakdown: limits.weekly_breakdown || []
         };
       });
     });
@@ -1978,6 +2008,30 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
     };
     meter("Five", "5시간", l5);
     meter("Weekly", "주간", lw);
+
+    // 세부 한도: 주간 값과 같은 기록에서 온 모델별 한도·사용처별 몫. 기본 접힘.
+    var fold = document.getElementById("claudeDetail"), body = document.getElementById("claudeDetailBody");
+    var scoped = lw ? lw.scoped : [], parts = lw ? lw.breakdown.filter(function (r) { return r.used_percentage > 0; }) : [];
+    fold.hidden = !scoped.length && !parts.length;
+    body.textContent = "";
+    if (fold.hidden) return;
+    scoped.forEach(function (r) {
+      var stale = Number(r.resets_at) * 1000 <= now.getTime();
+      var row = el("div", "limit-meter " + (stale ? "stale" : limitLevel(r.used_percentage)));
+      row.appendChild(el("div", null, "Claude " + r.label + " 주간 " + Math.round(r.used_percentage) + "% · 리셋 " +
+        localTime(r.resets_at) + (stale ? " · 만료됨" : "")));
+      var bar = el("div", "mini"), fill = el("i");
+      fill.style.width = Math.max(0, Math.min(100, r.used_percentage)) + "%";
+      bar.appendChild(fill);
+      row.appendChild(bar);
+      body.appendChild(row);
+    });
+    if (parts.length) body.appendChild(el("div", "note", "주간 한도 중 " + parts.map(function (r) {
+      return r.label + " " + Math.round(r.used_percentage) + "%";
+    }).join(" · ")));
+    document.getElementById("claudeDetailSum").textContent = "Claude 세부 한도 · " +
+      scoped.map(function (r) { return r.label + " " + Math.round(r.used_percentage) + "%"; })
+        .concat(parts.length ? [parts.length + "개 사용처"] : []).join(" · ");
   }
 
   function renderCodex(D) {
@@ -2737,7 +2791,21 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
           typeof reset !== "number" || !isFinite(reset) || reset <= 0) return;
       clean[name] = {used_percentage:used, resets_at:reset};
     });
-    return clean.five_hour || clean.seven_day ? clean : null;
+    if (!clean.five_hour && !clean.seven_day) return null;
+    // 선택 필드: 모델별 주간 한도(scoped), 주간 한도의 사용처별 몫(weekly_breakdown)
+    [["scoped", true], ["weekly_breakdown", false]].forEach(function (pair) {
+      var rows = (Array.isArray(value[pair[0]]) ? value[pair[0]] : []).filter(function (r) {
+        return r && typeof r.label === "string" && r.label.trim() &&
+          typeof r.used_percentage === "number" && isFinite(r.used_percentage) && r.used_percentage >= 0 &&
+          (!pair[1] || (typeof r.resets_at === "number" && isFinite(r.resets_at) && r.resets_at > 0));
+      }).map(function (r) {
+        var o = {label:r.label.trim().slice(0, 40), used_percentage:r.used_percentage};
+        if (pair[1]) o.resets_at = r.resets_at;
+        return o;
+      });
+      if (rows.length) clean[pair[0]] = rows;
+    });
+    return clean;
   }
 
   function normalizePayload(payload) {
@@ -3065,7 +3133,7 @@ def load_remote(local_id=None):
 CACHE_DIR = STORE / "cache"
 CACHE_VERSION = 4
 CODEX_CACHE_VERSION = 2     # 2 한도 빈 보고를 최신값으로 쓰지 않는다
-PAYLOAD_CACHE_VERSION = 5   # payload 를 만드는 규칙이 바뀌면 올린다 (4 claude_limits, 5 한도 빈 보고 무시)
+PAYLOAD_CACHE_VERSION = 6   # payload 를 만드는 규칙이 바뀌면 올린다 (4 claude_limits, 5 한도 빈 보고 무시, 6 모델별·사용처별 한도)
 
 
 def _cache_path(rel):
@@ -3618,8 +3686,29 @@ def usage_to_limits(rate_limits):
             # 서버가 resets_at 을 매번 조금씩 다르게 보낸다(05:09:59.7 / 05:10:00.3). 분 단위로 맞추지 않으면
             # 값이 안 바뀌어도 이력이 조회마다(5분) 한 줄씩 쌓인다(2026-11-24 실측 13,000줄, 초 단위로는 부족).
             value[name] = {"used_percentage": w.get("utilization"),
-                           "resets_at": int(round(reset.timestamp() / 60.0)) * 60}
+                           "resets_at": _minute(reset)}
+    rl = rate_limits if isinstance(rate_limits, dict) else {}
+    # 모델별 주간 한도(앱 화면의 "Fable · 주간 한도의 최대 50%"). 이름을 박지 않고 있는 대로 읽는다.
+    scoped = []
+    for item in rl.get("limits") if isinstance(rl.get("limits"), list) else []:
+        if not isinstance(item, dict) or item.get("kind") != "weekly_scoped":
+            continue
+        model = (item.get("scope") or {}).get("model") if isinstance(item.get("scope"), dict) else None
+        reset = parse_ts(item.get("resets_at"))
+        if isinstance(model, dict) and reset is not None:
+            scoped.append({"label": model.get("display_name"), "used_percentage": item.get("percent"),
+                           "resets_at": _minute(reset)})
+    value["scoped"] = scoped
+    # 주간 한도 중 사용처(Claude Code·Cowork·Chats …)별 몫. 0% 도 남긴다 ― 거르는 건 화면이 한다.
+    bd = rl.get("seven_day_breakdown")
+    value["weekly_breakdown"] = [{"label": r.get("display_name"), "used_percentage": r.get("percent_of_limit")}
+                                 for r in (bd.get("rows") if isinstance(bd, dict) and isinstance(bd.get("rows"), list)
+                                           else []) if isinstance(r, dict)]
     return normalize_claude_limits(value)
+
+
+def _minute(ts):
+    return int(round(ts.timestamp() / 60.0)) * 60
 
 
 PROBE_REQUEST_ID = "claude-usage-probe"

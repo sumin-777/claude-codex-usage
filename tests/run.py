@@ -105,6 +105,22 @@ def statusline_check():
     again = server.usage_to_limits({"five_hour": {"utilization": 24, "resets_at": "2026-09-28T05:09:59.312345+00:00"}})
     assert again["five_hour"] == got["five_hour"], again
     assert server.usage_to_limits(None) is None and server.usage_to_limits({"five_hour": None}) is None
+    # 모델별 주간 한도(limits[] 의 weekly_scoped)와 사용처별 몫(seven_day_breakdown) ― 2026-12-10 실제 응답 형태
+    rich = server.usage_to_limits({
+        "seven_day": {"utilization": 33, "resets_at": "2026-12-11T06:00:00.281229+00:00"},
+        "limits": [{"kind": "weekly_all", "percent": 33, "resets_at": "2026-12-11T06:00:00Z", "scope": None},
+                   {"kind": "weekly_scoped", "percent": 4, "resets_at": "2026-12-11T06:00:00.281440+00:00",
+                    "scope": {"model": {"id": None, "display_name": "Fable"}, "surface": None}},
+                   {"kind": "weekly_scoped", "percent": 9, "resets_at": "bad", "scope": {"model": {"display_name": "X"}}}],
+        "seven_day_breakdown": {"rows": [{"key": "claude_code", "display_name": "Claude Code", "percent_of_limit": 31},
+                                         {"key": "chat", "display_name": "Chats", "percent_of_limit": 0},
+                                         {"key": "other", "display_name": "", "percent_of_limit": 5}]}})
+    assert rich["scoped"] == [{"label": "Fable", "used_percentage": 4, "resets_at": 1796968800}], rich
+    assert rich["weekly_breakdown"] == [{"label": "Claude Code", "used_percentage": 31},
+                                        {"label": "Chats", "used_percentage": 0}], rich
+    assert "scoped" not in got and "weekly_breakdown" not in got, got
+    merged = load("statusline_merge", ROOT / "src" / "merge.py").normalize_claude_limits(rich)
+    assert merged == rich, merged
     _probe_cases(server, path)
     try:
         return _statusline_cases(server, path)

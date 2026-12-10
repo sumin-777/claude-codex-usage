@@ -119,7 +119,7 @@ def decode_project(dirname):
 
 
 # 수집 JSON 에 필드를 더하거나 수집 규칙을 바꾸면 올린다. 대시보드가 옛 수집기를 쓰는 머신을 짚는 데 쓴다.
-COLLECTOR_VERSION = "2026-09-22"
+COLLECTOR_VERSION = "2026-12-10"
 
 _CWD_RE = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _FIRST_CWD = {}
@@ -254,7 +254,32 @@ def normalize_claude_limits(value):
                 not math.isfinite(reset) or reset <= 0):
             continue
         clean[name] = {"used_percentage": used, "resets_at": reset}
-    return clean if len(clean) > 1 else None
+    if len(clean) == 1:
+        return None
+    # get_usage 만 주는 선택 필드: 모델별 주간 한도(Fable 등)와 주간 한도의 사용처별 몫. 라벨은 서버가 준 공개 이름이다.
+    for key, need_reset in (("scoped", True), ("weekly_breakdown", False)):
+        rows = _clean_limit_rows(value.get(key), need_reset)
+        if rows:
+            clean[key] = rows
+    return clean
+
+
+def _num_ok(v, positive=False):
+    return (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and
+            (v > 0 if positive else v >= 0))
+
+
+def _clean_limit_rows(rows, need_reset):
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("label"), str) or not row["label"].strip() or \
+                not _num_ok(row.get("used_percentage")) or (need_reset and not _num_ok(row.get("resets_at"), True)):
+            continue
+        item = {"label": row["label"].strip()[:40], "used_percentage": row["used_percentage"]}
+        if need_reset:
+            item["resets_at"] = row["resets_at"]
+        out.append(item)
+    return out
 
 
 # 상태줄(--statusline)이 쓰고 payload 가 읽는 파일. 쓰는 쪽과 읽는 쪽이 이 하나만 본다.

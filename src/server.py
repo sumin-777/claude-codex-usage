@@ -117,7 +117,7 @@ def load_remote(local_id=None):
 CACHE_DIR = STORE / "cache"
 CACHE_VERSION = 4
 CODEX_CACHE_VERSION = 2     # 2 한도 빈 보고를 최신값으로 쓰지 않는다
-PAYLOAD_CACHE_VERSION = 5   # payload 를 만드는 규칙이 바뀌면 올린다 (4 claude_limits, 5 한도 빈 보고 무시)
+PAYLOAD_CACHE_VERSION = 6   # payload 를 만드는 규칙이 바뀌면 올린다 (4 claude_limits, 5 한도 빈 보고 무시, 6 모델별·사용처별 한도)
 
 
 def _cache_path(rel):
@@ -670,8 +670,29 @@ def usage_to_limits(rate_limits):
             # 서버가 resets_at 을 매번 조금씩 다르게 보낸다(05:09:59.7 / 05:10:00.3). 분 단위로 맞추지 않으면
             # 값이 안 바뀌어도 이력이 조회마다(5분) 한 줄씩 쌓인다(2026-11-24 실측 13,000줄, 초 단위로는 부족).
             value[name] = {"used_percentage": w.get("utilization"),
-                           "resets_at": int(round(reset.timestamp() / 60.0)) * 60}
+                           "resets_at": _minute(reset)}
+    rl = rate_limits if isinstance(rate_limits, dict) else {}
+    # 모델별 주간 한도(앱 화면의 "Fable · 주간 한도의 최대 50%"). 이름을 박지 않고 있는 대로 읽는다.
+    scoped = []
+    for item in rl.get("limits") if isinstance(rl.get("limits"), list) else []:
+        if not isinstance(item, dict) or item.get("kind") != "weekly_scoped":
+            continue
+        model = (item.get("scope") or {}).get("model") if isinstance(item.get("scope"), dict) else None
+        reset = parse_ts(item.get("resets_at"))
+        if isinstance(model, dict) and reset is not None:
+            scoped.append({"label": model.get("display_name"), "used_percentage": item.get("percent"),
+                           "resets_at": _minute(reset)})
+    value["scoped"] = scoped
+    # 주간 한도 중 사용처(Claude Code·Cowork·Chats …)별 몫. 0% 도 남긴다 ― 거르는 건 화면이 한다.
+    bd = rl.get("seven_day_breakdown")
+    value["weekly_breakdown"] = [{"label": r.get("display_name"), "used_percentage": r.get("percent_of_limit")}
+                                 for r in (bd.get("rows") if isinstance(bd, dict) and isinstance(bd.get("rows"), list)
+                                           else []) if isinstance(r, dict)]
     return normalize_claude_limits(value)
+
+
+def _minute(ts):
+    return int(round(ts.timestamp() / 60.0)) * 60
 
 
 PROBE_REQUEST_ID = "claude-usage-probe"
