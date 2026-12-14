@@ -101,4 +101,16 @@ assert.strictEqual(codexPayload.codex.limits, undefined); assert.ok(codexPayload
 codexPayload = { totals: {}, codex: { totals: {}, daily: {}, limits: { at: "x", windows: [{ used_percent: 90, window_minutes: 300, resets_at: 1 }] } } };
 payloads.normalizePayload(codexPayload);
 assert.strictEqual(codexPayload.codex.limits.windows.length, 1);
+// 한도 창의 현재 위치 선
+const pace = sandbox(["paceOf"]).paceOf, at = (total, past) => (nowMs + (total - past) * 60e3) / 1000;
+let here = pace(at(300, 71), 300, nowMs);
+assert.strictEqual(here.text, "현재: 5시간 중 1시간 11분"); assert.ok(Math.abs(here.pct - 71 / 3) < 1e-6);
+assert.strictEqual(pace(at(300, 56), 300, nowMs).text, "현재: 5시간 중 56분");
+assert.strictEqual(pace(at(300, 120), 300, nowMs).text, "현재: 5시간 중 2시간");
+assert.strictEqual(pace(at(10080, 2 * 1440 + 60), 10080, nowMs).text, "현재: 7일 중 3일째");
+assert.strictEqual(pace(at(10080, 10079), 10080, nowMs).text, "현재: 7일 중 7일째");
+assert.strictEqual(pace(at(300, -5), 300, nowMs).pct, 0);          // 시계가 어긋나 시작 전으로 보여도 0 아래로 안 간다
+assert.strictEqual(pace(at(300, 301), 300, nowMs), null);          // 리셋이 지난 창
+assert.strictEqual(pace(at(300, 10), undefined, nowMs), null);
+assert.strictEqual(pace(null, 300, nowMs), null);
 console.log(tz + " OK");

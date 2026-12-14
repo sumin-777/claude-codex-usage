@@ -251,6 +251,10 @@ table.ledger td.mut { color: var(--ink-mute); font-size: 12.5px; }
 .limit-meter { margin:8px 0; }
 .claude-off .cl { display: none !important; }
 .limit-meter .mini { height:8px; margin-top:4px; }
+/* 지금 시각 선: 막대 위아래로 나와야 해서 잘라내지 않는다(채움 막대는 자기 모서리가 둥글다) */
+.limit-meter .mini { position:relative; overflow:visible; }
+.limit-meter .mini > b { position:absolute; top:-4px; bottom:-4px; width:2px; margin-left:-1px; background:var(--ink); }
+.pace-label { position:relative; width:max-content; margin-top:5px; font-size:11px; color:var(--ink-mute); }
 .limit-meter.warn .mini > i { background: var(--s4); }
 .limit-meter.danger .mini > i { background: var(--s8); }
 details.fold > summary { cursor:pointer; font-size:12px; color:var(--ink-mute); margin:10px 0 6px; }
@@ -335,7 +339,7 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
       <summary>토큰 표</summary>
       <div class="tbl-scroll"><table class="ledger" id="codexTable"></table></div>
     </details>
-    <p class="hint">Codex 백분율은 Codex가 로컬 로그에 남긴 값입니다. Claude 백분율은 대시보드가 Claude Code(2.1.274 이상)에 5분마다 물어 받은 계정 한도이고, 없으면 터미널 상태줄이 기록한 값입니다.</p>
+    <p class="hint">Codex 백분율은 Codex가 로컬 로그에 남긴 값입니다. Claude 백분율은 대시보드가 Claude Code(2.1.274 이상)에 5분마다 물어 받은 계정 한도이고, 없으면 터미널 상태줄이 기록한 값입니다. 세로선은 한도 창에서 지금 시각의 위치이고, 막대가 선을 넘으면 시간보다 빨리 쓰는 중입니다.</p>
   </section>
 
   <section>
@@ -995,9 +999,39 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
   // 한도 미터 색: 75% 이상 노랑, 90% 이상 빨강
   function limitLevel(pct) { return pct >= 90 ? "danger" : pct >= 75 ? "warn" : ""; }
 
+  // 한도 창에서 지금이 어디쯤인지. 채운 막대가 이 선을 넘으면 시간보다 빨리 쓰는 중이다.
+  // 리셋이 지났거나 창 길이를 모르면 null.
+  function paceOf(resetsAt, minutes, nowMs) {
+    var total = Number(minutes) * 60000, left = Number(resetsAt) * 1000 - nowMs;
+    if (!(total > 0) || !(left > 0) || !resetsAt) return null;
+    var past = Math.max(0, total - left), m = Math.floor(past / 60000), text;
+    if (minutes >= 2880) {
+      text = Math.round(minutes / 1440) + "일 중 " + (Math.floor(m / 1440) + 1) + "일째";
+    } else {
+      var hm = function (v) {
+        var h = Math.floor(v / 60), rest = v % 60;
+        return (h ? h + "시간" : "") + (h && rest ? " " : "") + (rest || !h ? rest + "분" : "");
+      };
+      text = hm(Math.round(minutes)) + " 중 " + hm(m);
+    }
+    return {pct: past / total * 100, text: "현재: " + text};
+  }
+
+  function drawPace(bar, pace) {
+    var line = bar.querySelector("b"), label = bar.nextElementSibling;
+    if (line) bar.removeChild(line);
+    if (label) label.parentNode.removeChild(label);
+    if (!pace) return;
+    line = el("b"); line.style.left = pace.pct + "%"; bar.appendChild(line);
+    // 왼쪽 끝에선 왼쪽, 오른쪽 끝에선 오른쪽에 맞춰져 화면 밖으로 안 나간다
+    label = el("div", "pace-label", pace.text);
+    label.style.left = pace.pct + "%"; label.style.transform = "translateX(-" + pace.pct + "%)";
+    bar.parentNode.appendChild(label);
+  }
+
   function renderClaudeLimits() {
     var now = new Date(), live = latestClaudeLimits(now), lw = live && live.weekly, l5 = live && live.fiveHour;
-    var meter = function (key, label, value) {
+    var meter = function (key, label, value, minutes) {
       var box = document.getElementById("claude" + key + "Meter");
       box.hidden = !value;
       if (!value) return;
@@ -1005,10 +1039,12 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
       document.getElementById("claude" + key + "Text").textContent = "Claude " + label + " " + Math.round(value.pct) +
         "% · 리셋 " + localTime(value.resets_at) + " · " + relativeTime(value.recorded_at, now.getTime()) + " · " + value.machine +
         (value.stale ? " · 만료됨" : "");
-      document.getElementById("claude" + key + "Fill").style.width = Math.max(0, Math.min(100, value.pct)) + "%";
+      var fill = document.getElementById("claude" + key + "Fill");
+      fill.style.width = Math.max(0, Math.min(100, value.pct)) + "%";
+      drawPace(fill.parentNode, paceOf(value.resets_at, minutes, now.getTime()));
     };
-    meter("Five", "5시간", l5);
-    meter("Weekly", "주간", lw);
+    meter("Five", "5시간", l5, 300);
+    meter("Weekly", "주간", lw, 10080);
 
     // 세부 한도: 주간 값과 같은 기록에서 온 모델별 한도·사용처별 몫. 기본 접힘.
     var fold = document.getElementById("claudeDetail"), body = document.getElementById("claudeDetailBody");
@@ -1025,6 +1061,7 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
       fill.style.width = Math.max(0, Math.min(100, r.used_percentage)) + "%";
       bar.appendChild(fill);
       row.appendChild(bar);
+      drawPace(bar, paceOf(r.resets_at, 10080, now.getTime()));
       body.appendChild(row);
     });
     if (parts.length) body.appendChild(el("div", "note", "주간 한도 중 " + parts.map(function (r) {
@@ -1074,6 +1111,7 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
         var mini = el("div", "mini"), fill = el("i");
         fill.style.width = Math.max(0, Math.min(100, peak)) + "%";
         mini.appendChild(fill); row.appendChild(mini); limits.appendChild(row);
+        drawPace(mini, paceOf(w.resets_at, w.window_minutes, Date.now()));
       });
     }
     var tbl = document.getElementById("codexTable"); tbl.textContent = "";
@@ -2005,11 +2043,14 @@ footer { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--rule);
           var changed = wasScanning !== state.scanning;
           list.forEach(function (p) {
             var prev = state.machines[p.machine && p.machine.id];
-            if (!prev || prev.generated_at !== p.generated_at) {
+            // 한도는 재스캔 없이도 새로 온다 ― generated_at 만 보면 쉬는 동안 옛 %가 남는다
+            var at = function (m) { return (m.claude_limits || {}).recorded_at; };
+            if (!prev || prev.generated_at !== p.generated_at || at(prev) !== at(p)) {
               if (ingest(p, true)) changed = true;
             }
           });
           if (changed) render();
+          else if (!state.scanning) renderCodex(derive());   // 지금 시각 선과 "N분 전"은 데이터가 그대로여도 움직인다
           schedule();
         })
         .catch(function () { schedule(); });  // 서버가 내려가도 화면은 그대로 둔다
