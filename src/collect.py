@@ -25,7 +25,9 @@ import math
 import os
 import platform
 import re
+import shutil
 import socket
+import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -119,7 +121,7 @@ def decode_project(dirname):
 
 
 # 수집 JSON 에 필드를 더하거나 수집 규칙을 바꾸면 올린다. 대시보드가 옛 수집기를 쓰는 머신을 짚는 데 쓴다.
-COLLECTOR_VERSION = "2026-12-10"
+COLLECTOR_VERSION = "2026-12-14"
 
 _CWD_RE = re.compile(r'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _FIRST_CWD = {}
@@ -432,69 +434,126 @@ def codex_bucket(last):
     return b
 
 
+def codex_rollouts(base):
+    """세션 기록 목록. Codex 는 오래된 기록을 .jsonl.zst 로 압축한다(2026-12-14 확인).
+    압축하는 순간 둘 다 보일 수 있어, 원본이 있으면 압축본은 뺀다 ― 같이 세면 두 배가 된다."""
+    if not base.is_dir():
+        return []
+    plain = set(base.rglob("rollout-*.jsonl"))
+    packed = [p for p in base.rglob("rollout-*.jsonl.zst") if p.with_suffix("") not in plain]
+    return sorted(plain) + sorted(packed)
+
+
+# 첫 프레임만이 아니라 끝까지 풀고, 깨진 파일이면 0 이 아닌 코드로 끝난다.
+_NODE_UNZSTD = ("const z=require('zlib');require('fs').createReadStream(process.argv[1])"
+                ".pipe(z.createZstdDecompress()).pipe(process.stdout)")
+_ZSTD_COMMAND = []      # 한 번 찾은 결과를 담는다. [None] 이면 풀 수단이 없다
+
+
+def zstd_command():
+    """zstd 를 표준 출력으로 푸는 명령. 표준 라이브러리에는 3.14 부터 있어서 있는 도구를 빌린다."""
+    if not _ZSTD_COMMAND:
+        found = None
+        zstd, node = shutil.which("zstd"), shutil.which("node")
+        if zstd:
+            found = [zstd, "-dcq", "--"]
+        elif node:
+            try:            # zlib 의 zstd 는 Node 22.15 부터
+                if subprocess.call([node, "-e", "process.exit(require('zlib').createZstdDecompress?0:1)"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=0x08000000 if os.name == "nt" else 0) == 0:
+                    found = [node, "-e", _NODE_UNZSTD]
+            except OSError:
+                pass
+        if not found:
+            print("  ! 압축된 Codex 기록(.jsonl.zst)은 건너뜁니다 ― zstd 나 Node 22.15 이상이 필요합니다", file=sys.stderr)
+        _ZSTD_COMMAND.append(found)
+    return _ZSTD_COMMAND[0]
+
+
+def parse_codex_zst(path):
+    """압축된 기록을 통째로 읽는다. 못 풀면 None ― 일부만 읽은 값을 정상으로 치지 않는다."""
+    command = zstd_command()
+    if not command:
+        return None
+    try:
+        proc = subprocess.Popen(command + [str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == "nt" else 0)
+    except OSError:
+        return None
+    with proc:
+        result = _parse_codex_stream(proc.stdout, 0, None)
+    return result if proc.returncode == 0 else None
+
+
 def parse_codex_file(path, start_off=0, previous_total=None):
     """Codex JSONL 의 완결된 꼬리만 읽는다."""
-    daily = {}
-    newest = None
-    peaks = {}
-    off = start_off
     try:
         fh = open(str(path), "rb")
     except OSError:
-        return daily, previous_total, newest, start_off
+        return {}, previous_total, None, start_off
     with fh:
         try:
             fh.seek(start_off)
         except OSError:
             fh.seek(0)
-            off = 0
-        while True:
-            raw = fh.readline()
-            if not raw:
-                break
-            if not raw.endswith(b"\n"):
-                break
-            off += len(raw)
-            try:
-                rec = json.loads(raw.decode("utf-8", "replace"))
-            except ValueError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            payload = rec.get("payload", {})
-            if not isinstance(payload, dict):
-                continue
-            info = payload.get("info") if (rec.get("type") == "event_msg" and
-                                            payload.get("type") == "token_count") else None
-            if not isinstance(info, dict):
-                continue
-            timestamp = rec.get("timestamp")
-            dt = parse_ts(timestamp)
-            total = info.get("total_token_usage")
-            last = info.get("last_token_usage")
-            if dt is not None and isinstance(total, dict) and isinstance(last, dict) and total != previous_total:
-                day = dt.astimezone().strftime("%Y-%m-%d")
-                add_bucket(daily.setdefault(day, new_bucket()), codex_bucket(last))
-                previous_total = total
-            limits = payload.get("rate_limits")
-            if dt is not None and isinstance(limits, dict):
-                windows = []
-                for name in ("primary", "secondary"):
-                    window = limits.get(name)
-                    if isinstance(window, dict):
-                        windows.append({k: window.get(k) for k in
-                                        ("used_percent", "window_minutes", "resets_at")})
-                # 같은 창 안에서도 보고값이 크게 오르내린다(2026-08-11 실측 9%~38%).
-                # 마지막 값만 쓰면 과소 표시되므로 창별 최고치를 따로 모은다.
-                for w in windows:
-                    pct = w.get("used_percent")
-                    if pct is not None:
-                        key = "%s:%s" % (w.get("window_minutes"), w.get("resets_at"))
-                        peaks[key] = max(peaks.get(key, 0.0), float(pct))
-                # 한도에 걸리면 OpenAI 가 primary·secondary 를 null 로 보낸다. 그 빈 보고를
-                # 최신값으로 삼으면 미터가 통째로 사라진다 ― 마지막으로 값이 있던 보고를 유지한다.
-                if windows and (newest is None or timestamp > newest["at"]):
-                    newest = {"at": timestamp, "plan": limits.get("plan_type"), "windows": windows}
+            start_off = 0
+        return _parse_codex_stream(fh, start_off, previous_total)
+
+
+def _parse_codex_stream(fh, off, previous_total):
+    daily = {}
+    newest = None
+    peaks = {}
+    while True:
+        raw = fh.readline()
+        if not raw:
+            break
+        if not raw.endswith(b"\n"):
+            break
+        off += len(raw)
+        if b"token_count" not in raw:   # 대부분의 줄은 대화 내용이다. JSON 으로 풀기 전에 거른다
+            continue
+        try:
+            rec = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        payload = rec.get("payload", {})
+        if not isinstance(payload, dict):
+            continue
+        info = payload.get("info") if (rec.get("type") == "event_msg" and
+                                        payload.get("type") == "token_count") else None
+        if not isinstance(info, dict):
+            continue
+        timestamp = rec.get("timestamp")
+        dt = parse_ts(timestamp)
+        total = info.get("total_token_usage")
+        last = info.get("last_token_usage")
+        if dt is not None and isinstance(total, dict) and isinstance(last, dict) and total != previous_total:
+            day = dt.astimezone().strftime("%Y-%m-%d")
+            add_bucket(daily.setdefault(day, new_bucket()), codex_bucket(last))
+            previous_total = total
+        limits = payload.get("rate_limits")
+        if dt is not None and isinstance(limits, dict):
+            windows = []
+            for name in ("primary", "secondary"):
+                window = limits.get(name)
+                if isinstance(window, dict):
+                    windows.append({k: window.get(k) for k in
+                                    ("used_percent", "window_minutes", "resets_at")})
+            # 같은 창 안에서도 보고값이 크게 오르내린다(2026-08-11 실측 9%~38%).
+            # 마지막 값만 쓰면 과소 표시되므로 창별 최고치를 따로 모은다.
+            for w in windows:
+                pct = w.get("used_percent")
+                if pct is not None:
+                    key = "%s:%s" % (w.get("window_minutes"), w.get("resets_at"))
+                    peaks[key] = max(peaks.get(key, 0.0), float(pct))
+            # 한도에 걸리면 OpenAI 가 primary·secondary 를 null 로 보낸다. 그 빈 보고를
+            # 최신값으로 삼으면 미터가 통째로 사라진다 ― 마지막으로 값이 있던 보고를 유지한다.
+            if windows and (newest is None or timestamp > newest["at"]):
+                newest = {"at": timestamp, "plan": limits.get("plan_type"), "windows": windows}
     if newest is not None and peaks:
         newest["peaks"] = peaks
     return daily, previous_total, newest, off
@@ -543,9 +602,10 @@ def collect_codex(since=None, until=None):
         return None
     entries = []
     for base in (root / "sessions", root / "archived_sessions"):
-        if base.is_dir():
-            for path in sorted(base.rglob("rollout-*.jsonl")):
-                daily, last, limits, off = parse_codex_file(path)
+        for path in codex_rollouts(base):
+            parsed = parse_codex_zst(path) if path.suffix == ".zst" else parse_codex_file(path)
+            if parsed is not None:
+                daily, last, limits, off = parsed
                 entries.append({"daily": daily, "last": last, "limits": limits, "off": off})
     return make_codex_payload(entries, since, until)
 

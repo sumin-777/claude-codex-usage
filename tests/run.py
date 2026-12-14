@@ -4,6 +4,7 @@ import argparse
 import ast
 import importlib.util
 import io
+import gzip
 import json
 import os
 import py_compile
@@ -278,6 +279,79 @@ def codex_limits_check():
     return "빈 한도 보고 무시 (파일·받는 쪽 정규화) + merge 100 초과"
 
 
+def codex_zst_check():
+    """Codex 가 옛 기록을 .jsonl.zst 로 압축해도 집계가 그대로여야 한다. 압축 도구가 없는 CI 에서도 돌도록
+    푸는 명령을 gzip 으로 바꿔 흐름을 보고, 이 머신이 zstd 를 만들 수 있으면 진짜 파일도 풀어 본다."""
+    collect = load("codex_zst_collect", ROOT / "src" / "collect.py")
+    server = load("codex_zst_server", ROOT / "claude-usage.py")
+    home = Path(tempfile.mkdtemp(prefix="codex-zst-", dir=TEST_HOME))
+    day = home / "sessions" / "2026" / "09" / "18"
+    plain, packed = day / "rollout-a.jsonl", day / "rollout-a.jsonl.zst"
+
+    def count(n):
+        usage = {"input_tokens": 10 * n, "cached_input_tokens": 0, "output_tokens": n, "total_tokens": 11 * n}
+        return {"timestamp": "2026-09-18T01:00:%02d.000Z" % n, "type": "event_msg", "payload": {
+            "type": "token_count", "info": {"total_token_usage": usage, "last_token_usage": usage}, "rate_limits": None}}
+
+    write_jsonl(plain, [{"type": "response_item", "payload": {"text": "x" * 70000}}, count(1), count(2)])
+    body, mtime = plain.read_bytes(), 1789700000
+    os.utime(str(plain), (mtime, mtime))
+
+    def pack(data):
+        packed.write_bytes(data)
+        os.utime(str(packed), (mtime, mtime))
+
+    def decoder(command):
+        for module in (collect, server):
+            module._ZSTD_COMMAND[:] = [command]
+
+    def totals():
+        full = collect.collect_codex()
+        incremental = server.make_codex_payload(server._codex_entries())
+        assert full == incremental, (full, incremental)
+        return full and full["totals"]["o"]
+
+    ungzip = [sys.executable, "-c", "import gzip,shutil,sys;shutil.copyfileobj(gzip.open(sys.argv[1]),sys.stdout.buffer)"]
+    old_home = os.environ.get("CODEX_HOME")
+    os.environ["CODEX_HOME"] = str(home)
+    try:
+        decoder(ungzip)
+        assert totals() == 3
+        pack(gzip.compress(body))
+        assert totals() == 3, "원본과 압축본을 두 번 셌다"
+        plain.unlink()
+        decoder(None)           # 원본을 읽어 둔 캐시가 있으면 풀 수단이 없어도 남는다
+        assert server.make_codex_payload(server._codex_entries())["totals"]["o"] == 3
+        server.CODEX_CACHE.unlink()
+        assert not totals()     # 캐시도 도구도 없으면 빠질 뿐 죽지 않는다
+        decoder(ungzip)
+        assert totals() == 3, "도구가 생겼는데 다시 읽지 않는다"
+        server.CODEX_CACHE.unlink()
+        pack(gzip.compress(body)[:-20])
+        assert not totals(), "깨진 압축본에서 일부만 읽은 값을 썼다"
+
+        note = "zstd 실물 건너뜀"
+        for module in (collect, server):
+            module._ZSTD_COMMAND[:] = []
+        node = shutil.which("node")
+        if node and collect.zstd_command():
+            plain.write_bytes(body)
+            subprocess.check_call([node, "-e", "const f=require('fs');f.writeFileSync(process.argv[2],"
+                                   "require('zlib').zstdCompressSync(f.readFileSync(process.argv[1])))",
+                                   str(plain), str(packed)])
+            plain.unlink()
+            assert totals() == 3
+            note = "zstd 실물 포함"
+    finally:
+        if old_home is None:
+            os.environ.pop("CODEX_HOME")
+        else:
+            os.environ["CODEX_HOME"] = old_home
+        if server.CODEX_CACHE.exists():
+            server.CODEX_CACHE.unlink()
+    return "중복 없음·캐시 이어받기·도구 없음·깨진 파일, " + note
+
+
 def response_limits_check():
     """claude_limits 는 재스캔을 기다리지 않고 응답할 때마다 새로 붙는다 (재스캔은 트랜스크립트가 바뀔 때만 돈다)."""
     server = load("response_server", ROOT / "claude-usage.py")
@@ -438,7 +512,8 @@ def main():
     parser.add_argument("--no-js", action="store_true")
     options = parser.parse_args()
     checks = [("syntax", syntax_check), ("names_units", names_units), ("statusline", statusline_check),
-              ("codex_limits", codex_limits_check), ("response_limits", response_limits_check),
+              ("codex_limits", codex_limits_check), ("codex_zst", codex_zst_check),
+              ("response_limits", response_limits_check),
               ("fixture", fixture), ("merge", merge_check)]
     failed = 0
     try:

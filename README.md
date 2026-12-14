@@ -46,7 +46,7 @@ Claude의 `message.usage`와 한도 거절 표시, Codex의 `token_count` 이벤
 | `hourly` | Claude의 최근 8개 로컬 날짜 시간별 토큰·메시지 수치. 데이터가 없으면 생략하며 대화 내용은 포함하지 않는다 |
 | `claude_limits` | Claude Code 사용량 조회나 상태줄이 받은 5시간·주간 사용률과 리셋 시각, 기록 시각. 사용량 조회로 받았으면 모델별 주간 한도(`scoped`, 예: Fable)와 주간 한도 중 사용처별 몫(`weekly_breakdown`, 예: Claude Code·Cowork)도 붙는다. 계정·세션·경로 정보는 포함하지 않는다 |
 | `recent_sessions` | 프로젝트별 최근 Claude 메인 세션 최대 5개의 마지막 활동 시각·컨텍스트 크기·메시지 수. 세션 ID나 파일 정보는 포함하지 않는다 |
-| `codex` | Codex 토큰 수치, 요청 수, OpenAI가 기록한 한도 백분율·리셋 시각·플랜 라벨 |
+| `codex` | Codex 토큰 수치, 요청 수, OpenAI가 기록한 한도 백분율·리셋 시각·플랜 라벨. Codex 가 압축한 옛 기록(`.jsonl.zst`)은 `zstd` 나 Node 22.15 이상이 있어야 읽고, 없으면 건너뛴다 |
 | `plan` | Claude 플랜·한도 등급·추가 사용 여부 등 요금제 라벨. 이메일·이름·계정/조직 ID는 절대 담지 않는다 |
 | `limit_hits` | Claude 요청이 한도에 걸린 시각·종류·리셋·상태와 해당 세션 ID·프로젝트 |
 

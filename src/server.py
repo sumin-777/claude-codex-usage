@@ -117,7 +117,7 @@ def load_remote(local_id=None):
 CACHE_DIR = STORE / "cache"
 CACHE_VERSION = 4
 CODEX_CACHE_VERSION = 2     # 2 한도 빈 보고를 최신값으로 쓰지 않는다
-PAYLOAD_CACHE_VERSION = 6   # payload 를 만드는 규칙이 바뀌면 올린다 (4 claude_limits, 5 한도 빈 보고 무시, 6 모델별·사용처별 한도)
+PAYLOAD_CACHE_VERSION = 7   # payload 를 만드는 규칙이 바뀌면 올린다 (4 claude_limits, 5 한도 빈 보고 무시, 6 모델별·사용처별 한도, 7 압축된 Codex 기록)
 
 
 def _cache_path(rel):
@@ -302,9 +302,7 @@ def _codex_entries():
     live = set()
     dirty = False
     for base in (root / "sessions", root / "archived_sessions"):
-        if not base.is_dir():
-            continue
-        for path in sorted(base.rglob("rollout-*.jsonl")):
+        for path in codex_rollouts(base):
             try:
                 rel = str(path.relative_to(root))
                 st = path.stat()
@@ -315,7 +313,19 @@ def _codex_entries():
             entry = files.get(rel)
             if entry and entry.get("sz") == size and entry.get("mt") == mtime:
                 continue
-            if entry and size >= entry.get("off", 0) and entry.get("off", 0) > 0:
+            if path.suffix == ".zst":
+                # 압축해도 mtime 은 그대로다. 원본을 끝까지 읽어 둔 값이 있으면 풀지 않고 이어받는다.
+                old = files.get(rel[:-len(".zst")])
+                if old and old.get("mt") == mtime and old.get("off") == old.get("sz"):
+                    entry = dict(old, sz=size)
+                else:
+                    parsed = parse_codex_zst(path)
+                    if parsed is None:
+                        continue
+                    daily, last, limits, off = parsed
+                    entry = {"sz": size, "mt": mtime, "off": off, "last": last,
+                             "daily": daily, "limits": limits}
+            elif entry and size >= entry.get("off", 0) and entry.get("off", 0) > 0:
                 daily, last, limits, off = parse_codex_file(
                     path, entry["off"], entry.get("last"))
                 for day, bucket in daily.items():
@@ -818,8 +828,7 @@ def _fingerprint(root):
     codex_root = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser()
     for base in (codex_root / "sessions", codex_root / "archived_sessions"):
         try:
-            paths = base.rglob("rollout-*.jsonl") if base.is_dir() else []
-            for p in paths:
+            for p in codex_rollouts(base):
                 try:
                     st = p.stat()
                 except OSError:
