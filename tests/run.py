@@ -333,12 +333,15 @@ def codex_zst_check():
         note = "zstd 실물 건너뜀"
         for module in (collect, server):
             module._ZSTD_COMMAND[:] = []
-        node = shutil.which("node")
-        if node and collect.zstd_command():
+        command = collect.zstd_command()
+        if command:             # 푸는 데 고른 그 도구로 만든다. zstd 만 있고 Node 는 옛 버전인 머신이 있다(CI)
             plain.write_bytes(body)
-            subprocess.check_call([node, "-e", "const f=require('fs');f.writeFileSync(process.argv[2],"
-                                   "require('zlib').zstdCompressSync(f.readFileSync(process.argv[1])))",
-                                   str(plain), str(packed)])
+            if "-e" in command:
+                make = [command[0], "-e", "const f=require('fs');f.writeFileSync(process.argv[2],"
+                        "require('zlib').zstdCompressSync(f.readFileSync(process.argv[1])))", str(plain), str(packed)]
+            else:
+                make = [command[0], "-qf", str(plain), "-o", str(packed)]
+            subprocess.check_call(make)
             plain.unlink()
             assert totals() == 3
             note = "zstd 실물 포함"
