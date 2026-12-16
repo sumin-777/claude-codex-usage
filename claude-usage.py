@@ -4172,7 +4172,10 @@ def running():
 
 
 def _view_url(info):
-    return f"http://127.0.0.1:{info['port']}/"
+    """특정 주소(Tailscale 등)로 열었으면 127.0.0.1 로는 안 붙는다. 그 주소로 연다."""
+    host = info.get("host")
+    h = "127.0.0.1" if host in ("0.0.0.0", "", None, "::") else host
+    return f"http://{h}:{info['port']}/"
 
 
 def _passthrough(args, secret=True):
@@ -4465,7 +4468,7 @@ def do_serve(args):
             )
         raise SystemExit(f"\n  서버를 열 수 없습니다: {e}\n")
 
-    url = f"http://127.0.0.1:{args.port}/"
+    url = _view_url({"host": host, "port": args.port})
     print(f"\n  대시보드  {url}")
     if host == "0.0.0.0":
         print(f"  다른 머신에서 → python3 claude-usage.py --push http://{lan_ip()}:{args.port}"
