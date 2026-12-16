@@ -1179,10 +1179,11 @@ def do_stop(args):
                 ok = True
             except OSError:
                 ok = False
-    try:
-        PIDFILE.unlink()
-    except OSError:
-        pass
+    if ok or not ours:   # 못 끈 인스턴스의 기록은 남긴다 ― 지우면 아무도 다시 못 끈다
+        try:
+            PIDFILE.unlink()
+        except OSError:
+            pass
     if ok:
         print(f"\n  종료했습니다 (pid {pid}).\n")
     elif ours:
